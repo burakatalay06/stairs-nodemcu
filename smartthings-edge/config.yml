@@ -1,0 +1,6 @@
+name: 'Stair LED (LAN)'
+packageKey: 'stair-led-lan'
+description: 'ESP8266 merdiven LED kontrolü - yerel ağ (SSDP + HTTP)'
+permissions:
+  lan: {}
+  discovery: {}
