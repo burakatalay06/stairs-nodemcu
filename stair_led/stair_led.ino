@@ -1,35 +1,35 @@
 /*
-  Merdiven LED kontrolü — ESP8266 (NodeMCU v2)
-  Kontrol: SmartThings (Edge sürücüsü, yerel HTTP API) + Blynk (isteğe bağlı)
+  Merdiven LED kontrolü — ESP8266 (NodeMCU v2)  v3
+  Kontrol: SmartThings (Edge sürücüsü) + yerleşik web sayfası (http://<kart-ip>/)
+  Bulut bağımlılığı yok: hub veya internet olmadan da yerel ağdan çalışır.
 
   ============================  OTA GÜVENLİK KURALLARI  ============================
   Bu kart dolabın içinde gömülü; tek yükleme yolu OTA. Bu yüzden:
    1. setup() içinde HİÇBİR bloklayıcı çağrı yok. OTA, Wi-Fi bağlanır bağlanmaz başlar.
    2. loop() içinde uzun delay() yok; animasyonlar millis() ile çalışır.
-   3. Açılıştan sonraki SAFE_WINDOW_MS boyunca yalnızca Wi-Fi + OTA çalışır.
-      Yeni kod (HTTP/Blynk/SSDP kısmında) çökse bile bu pencerede yeni kod yüklenebilir.
+   3. Açılıştan sonraki SAFE_WINDOW_MS boyunca yalnızca Wi-Fi + OTA çalışır
+      (LED'ler kayıtlı son durumda sabit yanar).
    4. Art arda CRASH_LIMIT kez çökme (exception/WDT) olursa kart "kurtarma modu"na
-      girer: sadece Wi-Fi + OTA çalışır, LED'ler sabit yanar. Düzgün bir yükleme
+      girer: sadece Wi-Fi + OTA çalışır, LED'ler tam yanar. Düzgün bir OTA yüklemesi
       ya da elektrik kesilip gelmesi bu modu sıfırlar.
-   5. OTA sürerken diğer tüm servisler duraklatılır.
+   5. OTA sürerken diğer tüm işler (HTTP, animasyon, flash'a kayıt) duraklatılır.
   =================================================================================
 
-  Yerel HTTP API (port 80):
-    GET /api/state                      -> JSON durum
-    GET /api/set?power=0|1              -> LED'ler açık (kısık seviye) / tamamen kapalı
-    GET /api/set?dim=0..100             -> kısık seviye (%)
-    GET /api/set?full=0|1               -> tam parlaklık zorlaması
-    GET /api/set?fullLevel=0..100       -> tam parlaklık seviyesi (%)
-    GET /api/set?anim=1                 -> animasyonu bir kez oynat
-    (parametreler birlikte kullanılabilir; yanıt güncel JSON durumdur)
-    GET /api/info                       -> sürüm, uptime, heap, reset nedeni
-    GET /description.xml                -> SSDP cihaz tanımı (SmartThings keşfi)
+  Basamak numarası: 1 = en alt basamak. Kablolama ters ise ayarlardan "ters sıra" açılır.
 
-  Blynk V pinleri (eski uygulama ile uyumlu):
-    V5 + V6 : V6=1 ise V5=1 -> tam parlak, V5=0 -> kapalı; V6=0 -> normal (kısık)
-    V7      : animasyonu oynat (bitince 0'a döner)
-    V8      : kısık PWM seviyesi (0–1023)
-    V9      : tam PWM seviyesi   (0–1023)
+  Yerel HTTP API (port 80):
+    GET /                                   -> web kontrol sayfası
+    GET /api/state                          -> JSON durum
+    GET /api/set?power=0|1                  -> tüm basamaklar aç/kapat
+    GET /api/set?level=0..100               -> tüm basamakların seviyesi (%)  (eski ad: dim)
+    GET /api/set?full=0|1                   -> tam parlaklık zorlaması
+    GET /api/set?fullLevel=0..100           -> tam parlaklık / animasyon seviyesi (%)
+    GET /api/set?anim=<id|anahtar>&dur=sn   -> animasyon başlat (0/none = durdur)
+    GET /api/set?reverse=0|1                -> basamak sırasını ters çevir
+    GET /api/led?n=1..6&on=0|1&level=0..100 -> tek basamak
+    GET /api/anims                          -> animasyon listesi
+    GET /api/info                           -> sürüm, uptime, heap, reset nedeni
+    GET /description.xml                    -> SSDP cihaz tanımı (SmartThings keşfi)
 
   | LED  | NodeMCU Pin  |
   | ---- | ------------ |
@@ -40,62 +40,81 @@
   | LED5 | D7 (GPIO13)  |
   | LED6 | D8 (GPIO15)  |
 
-  secrets.h içinde gerekenler:
-    BLYNK_TEMPLATE_ID, BLYNK_TEMPLATE_NAME, BLYNK_AUTH_TOKEN, WIFI_SSID, WIFI_PASSWORD
-  İsteğe bağlı:
-    #define OTA_PASSWORD "..."   // tanımlanırsa OTA şifreli olur
+  secrets.h içinde gerekenler: WIFI_SSID, WIFI_PASSWORD
+  İsteğe bağlı: #define OTA_PASSWORD "..."   // tanımlanırsa OTA şifreli olur
 */
 
 #include "secrets.h"
-
-// Blynk'i tamamen kapatmak için 0 yapın.
-#define USE_BLYNK 1
 
 #include <ESP8266WiFi.h>
 #include <ESP8266WebServer.h>
 #include <ESP8266SSDP.h>
 #include <ArduinoOTA.h>
-#if USE_BLYNK
-#include <BlynkSimpleEsp8266.h>
-#endif
+#include <EEPROM.h>
+#include <math.h>
+#include "web_ui.h"
 
 // ---------------------------------------------------------------- ayarlar
-#define FW_VERSION "2.0.0"
+#define FW_VERSION "3.0.0"
 static const char *HOSTNAME = "esp-led-system";
 
 static const uint32_t SAFE_WINDOW_MS      = 30000;   // açılışta sadece Wi-Fi + OTA
-static const uint32_t WIFI_AP_FALLBACK_MS = 60000;   // bu sürede bağlanamazsa AP aç
+static const uint32_t WIFI_AP_FALLBACK_MS = 60000;   // açılışta bu sürede bağlanamazsa AP aç
 static const uint32_t STABLE_MS           = 300000;  // bu kadar çalışınca çökme sayacı sıfırlanır
 static const uint8_t  CRASH_LIMIT         = 3;
-static const uint32_t BLYNK_RETRY_MS      = 30000;
-static const uint16_t BLYNK_CONNECT_TIMEOUT_MS = 2000;
+static const uint32_t SAVE_DELAY_MS       = 5000;    // son değişiklikten bu kadar sonra flash'a yaz
+static const uint32_t ANIM_MAX_SEC        = 3600;
 
 static const int PWM_MAX = 1023;
-const int ledPins[6] = {D1, D2, D5, D6, D7, D8};
-const int LED_COUNT = 6;
+static const int LED_COUNT = 6;
+const int ledPins[LED_COUNT] = {D1, D2, D5, D6, D7, D8};
 
 // ---------------------------------------------------------------- durum
-bool powerOn      = true;   // false -> tüm LED'ler kapalı
-bool fullOverride = false;  // true  -> tüm LED'ler tam parlak
-int  dimLevel     = 400;    // 0..PWM_MAX
+// Diziler BASAMAK sırasında tutulur (0 = en alt). Pin eşlemesi posToLed() ile.
+bool ledOn[LED_COUNT]    = {true, true, true, true, true, true};
+int  ledLevel[LED_COUNT] = {400, 400, 400, 400, 400, 400};   // 0..PWM_MAX
+bool fullOverride = false;
 int  fullLevel    = PWM_MAX;
+bool reverseOrder = false;
 
-// animasyon (bloklamayan)
-bool     animActive = false;
-uint8_t  animStep   = 0;          // 0..5: sırayla yanma, 6..36: yanıp sönme
-uint32_t animLastMs = 0;
-static const uint32_t ANIM_STEP_MS = 300;
-static const uint8_t  ANIM_TOTAL_STEPS = 6 + 31;
+// animasyon
+struct AnimDef {
+  const char *key;
+  const char *name;
+  uint16_t defaultSec;
+};
+static const AnimDef ANIMS[] = {
+  {"none",        "Kapalı",           0},
+  {"cascade",     "Sırayla Yan",      11},
+  {"waveUp",      "Dalga Yukarı",     10},
+  {"waveDown",    "Dalga Aşağı",      10},
+  {"breathe",     "Nefes",            12},
+  {"blink",       "Yanıp Sönme",      8},
+  {"scanner",     "Kayan Işık",       10},
+  {"twinkle",     "Yıldız",           15},
+  {"zebra",       "Zebra",            8},
+  {"welcomeUp",   "Karşılama Yukarı", 30},
+  {"welcomeDown", "Karşılama Aşağı",  30},
+};
+static const int ANIM_COUNT = sizeof(ANIMS) / sizeof(ANIMS[0]);
+
+int      animId      = 0;      // 0 = yok
+uint32_t animStartMs = 0;
+uint32_t animDurMs   = 0;
+int      twinkleBuf[LED_COUNT] = {0};
+uint32_t twinkleLastDecay = 0, twinkleLastSpark = 0;
 
 // sistem
-bool otaStarted      = false;
-bool otaInProgress   = false;
-bool servicesStarted = false;
-bool apMode          = false;
-bool recoveryMode    = false;
-bool stableMarked    = false;
-uint32_t lastBlynkTry = 0;
-int lastPwm[6] = {-1, -1, -1, -1, -1, -1};
+bool otaStarted    = false;
+bool otaInProgress = false;
+bool httpStarted   = false;
+bool ssdpStarted   = false;
+bool apMode        = false;
+bool recoveryMode  = false;
+bool stableMarked  = false;
+bool saveDirty     = false;
+uint32_t lastChangeMs = 0;
+int lastPwm[LED_COUNT] = {-1, -1, -1, -1, -1, -1};
 
 ESP8266WebServer server(80);
 
@@ -106,7 +125,7 @@ struct RtcCrash {
   uint32_t count;
 };
 static const uint32_t RTC_MAGIC = 0x5354524C; // "STRL"
-static const uint32_t RTC_OFFSET = 32;        // OTA/eboot alanından uzak dur
+static const uint32_t RTC_OFFSET = 32;        // eboot komut alanından (0..31) uzak dur
 
 static uint32_t readCrashCount() {
   RtcCrash c;
@@ -139,12 +158,82 @@ static void evaluateResetReason() {
                 recoveryMode ? " -> KURTARMA MODU" : "");
 }
 
-// ---------------------------------------------------------------- LED çıkışı
+// ---------------------------------------------------------------- kalıcı ayarlar (EEPROM)
+struct Settings {
+  uint32_t magic;
+  uint8_t  version;
+  uint8_t  reverse;
+  uint8_t  ledOn[LED_COUNT];
+  uint16_t ledLevel[LED_COUNT];
+  uint16_t fullLevel;
+  uint32_t crc;
+};
+static const uint32_t SETTINGS_MAGIC = 0x4C454453; // "LEDS"
+static const uint8_t  SETTINGS_VERSION = 1;
+
+static uint32_t crc32(const uint8_t *d, size_t n) {
+  uint32_t c = 0xFFFFFFFF;
+  while (n--) {
+    c ^= *d++;
+    for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320 & (0 - (c & 1)));
+  }
+  return ~c;
+}
+
 static inline int clampPwm(int v) {
   return v < 0 ? 0 : (v > PWM_MAX ? PWM_MAX : v);
 }
 
-static void writeLED(int i, int value) {
+static void loadSettings() {
+  Settings s;
+  EEPROM.get(0, s);
+  if (s.magic != SETTINGS_MAGIC || s.version != SETTINGS_VERSION ||
+      s.crc != crc32((const uint8_t *)&s, offsetof(Settings, crc))) {
+    Serial.println("Kayıtlı ayar yok, varsayılanlar kullanılıyor.");
+    return;
+  }
+  reverseOrder = s.reverse != 0;
+  for (int i = 0; i < LED_COUNT; i++) {
+    ledOn[i] = s.ledOn[i] != 0;
+    ledLevel[i] = clampPwm(s.ledLevel[i]);
+  }
+  fullLevel = clampPwm(s.fullLevel);
+  Serial.println("Kayıtlı ayarlar yüklendi.");
+}
+
+static void saveSettings() {
+  Settings s;
+  memset(&s, 0, sizeof(s));
+  s.magic = SETTINGS_MAGIC;
+  s.version = SETTINGS_VERSION;
+  s.reverse = reverseOrder ? 1 : 0;
+  for (int i = 0; i < LED_COUNT; i++) {
+    s.ledOn[i] = ledOn[i] ? 1 : 0;
+    s.ledLevel[i] = (uint16_t)ledLevel[i];
+  }
+  s.fullLevel = (uint16_t)fullLevel;
+  s.crc = crc32((const uint8_t *)&s, offsetof(Settings, crc));
+
+  Settings old;
+  EEPROM.get(0, old);
+  if (memcmp(&old, &s, sizeof(s)) == 0) return;  // değişmediyse flash'ı yıpratma
+  EEPROM.put(0, s);
+  EEPROM.commit();
+  Serial.println("Ayarlar kaydedildi.");
+}
+
+static void markChanged() {
+  saveDirty = true;
+  lastChangeMs = millis();
+}
+
+// ---------------------------------------------------------------- LED çıkışı
+static inline int posToLed(int pos) {
+  return reverseOrder ? (LED_COUNT - 1 - pos) : pos;
+}
+
+static void writePos(int pos, int value) {
+  int i = posToLed(pos);
   value = clampPwm(value);
   if (lastPwm[i] != value) {      // gereksiz analogWrite çağrısı yapma
     analogWrite(ledPins[i], value);
@@ -152,54 +241,154 @@ static void writeLED(int i, int value) {
   }
 }
 
-static void writeAll(int value) {
-  for (int i = 0; i < LED_COUNT; i++) writeLED(i, value);
+static int normalLevel(int pos) {
+  if (fullOverride) return fullLevel;
+  return ledOn[pos] ? ledLevel[pos] : 0;
 }
 
-static int normalLevel() {
-  return powerOn ? dimLevel : 0;
+static void writeNormal() {
+  for (int p = 0; p < LED_COUNT; p++) writePos(p, normalLevel(p));
 }
 
-static void syncBlynk(); // ileri bildirim
+// ---------------------------------------------------------------- animasyonlar
+static int findAnim(const String &v) {
+  if (v.length() == 0) return -1;
+  bool numeric = true;
+  for (size_t k = 0; k < v.length(); k++) if (!isDigit(v[k])) numeric = false;
+  if (numeric) {
+    int id = v.toInt();
+    return (id >= 0 && id < ANIM_COUNT) ? id : -1;
+  }
+  for (int id = 0; id < ANIM_COUNT; id++)
+    if (v.equalsIgnoreCase(ANIMS[id].key)) return id;
+  return -1;
+}
 
-static void startAnimation() {
-  animActive = true;
-  animStep = 0;
-  animLastMs = millis();
+static void startAnimation(int id, uint32_t sec) {
+  if (id <= 0 || id >= ANIM_COUNT) {
+    animId = 0;
+    return;
+  }
+  if (sec == 0) sec = ANIMS[id].defaultSec;
+  if (sec > ANIM_MAX_SEC) sec = ANIM_MAX_SEC;
+  animId = id;
+  animStartMs = millis();
+  animDurMs = sec * 1000UL;
+  for (int p = 0; p < LED_COUNT; p++) twinkleBuf[p] = 0;
+  twinkleLastDecay = twinkleLastSpark = animStartMs;
+  Serial.printf("Animasyon: %s (%u sn)\n", ANIMS[id].key, sec);
+}
+
+// 0..1000 arası "yakınlık" -> parlaklık (tepe noktası etrafında üçgen)
+static int bandLevel(int posMilli, int headMilli, int widthMilli, int peak) {
+  int d = abs(posMilli - headMilli);
+  if (d >= widthMilli) return 0;
+  return (int)((long)peak * (widthMilli - d) / widthMilli);
+}
+
+// Bir animasyon karesi hesaplar; out[] basamak sırasındadır.
+static void animFrame(uint32_t t, int out[LED_COUNT]) {
+  const int F = fullLevel;
+  switch (animId) {
+    case 1: { // Sırayla Yan (orijinal animasyon): sırayla yanar, sonra yanıp söner
+      uint32_t tt = t % 11100;
+      if (tt < 1800) {
+        int upto = tt / 300;
+        for (int p = 0; p < LED_COUNT; p++) out[p] = (p <= upto) ? F : normalLevel(p);
+      } else {
+        int j = (tt - 1800) / 300;
+        for (int p = 0; p < LED_COUNT; p++) out[p] = (p % ((j % 2) ? 2 : 1) == 0) ? F : 0;
+      }
+      break;
+    }
+    case 2:   // Dalga Yukarı
+    case 3: { // Dalga Aşağı
+      int head = (int)((t % 1500) * 8000UL / 1500) - 1000;   // -1000..7000 (milli-basamak)
+      for (int p = 0; p < LED_COUNT; p++) {
+        int pp = (animId == 2) ? p : (LED_COUNT - 1 - p);
+        out[p] = bandLevel(pp * 1000, head, 1500, F);
+      }
+      break;
+    }
+    case 4: { // Nefes
+      float ph = (t % 4000) / 4000.0f;
+      float v = (1.0f - cosf(ph * 2.0f * (float)PI)) * 0.5f;
+      int lvl = (int)(F * v * v);
+      for (int p = 0; p < LED_COUNT; p++) out[p] = lvl;
+      break;
+    }
+    case 5: { // Yanıp Sönme
+      int lvl = ((t / 500) % 2) ? 0 : F;
+      for (int p = 0; p < LED_COUNT; p++) out[p] = lvl;
+      break;
+    }
+    case 6: { // Kayan Işık (aşağı-yukarı gidip gelir)
+      uint32_t x = t % 2400;
+      int head = (x < 1200) ? (int)(x * 5000UL / 1200) : (int)((2400 - x) * 5000UL / 1200);
+      for (int p = 0; p < LED_COUNT; p++) out[p] = bandLevel(p * 1000, head, 1200, F);
+      break;
+    }
+    case 7: { // Yıldız (rastgele parıltı)
+      uint32_t now = millis();
+      if (now - twinkleLastDecay >= 30) {
+        twinkleLastDecay = now;
+        for (int p = 0; p < LED_COUNT; p++) twinkleBuf[p] = twinkleBuf[p] * 88 / 100;
+      }
+      if (now - twinkleLastSpark >= 180) {
+        twinkleLastSpark = now;
+        twinkleBuf[random(LED_COUNT)] = F;
+      }
+      for (int p = 0; p < LED_COUNT; p++) out[p] = twinkleBuf[p];
+      break;
+    }
+    case 8: { // Zebra (tek/çift basamaklar sırayla)
+      int phase = (t / 600) % 2;
+      for (int p = 0; p < LED_COUNT; p++) out[p] = ((p + phase) % 2 == 0) ? F : 0;
+      break;
+    }
+    case 9:    // Karşılama Yukarı
+    case 10: { // Karşılama Aşağı: basamak basamak yanar, bekler, normale söner
+      const uint32_t stepMs = 250, fadeMs = 1500;
+      uint32_t fadeStart = (animDurMs > fadeMs) ? animDurMs - fadeMs : 0;
+      for (int p = 0; p < LED_COUNT; p++) {
+        int pp = (animId == 9) ? p : (LED_COUNT - 1 - p);
+        int base = normalLevel(p);
+        int lvl;
+        uint32_t on = pp * stepMs;
+        if (t < on) lvl = base;
+        else if (t < on + stepMs) lvl = base + (long)(F - base) * (long)(t - on) / (long)stepMs;
+        else lvl = F;
+        if (t >= fadeStart) {
+          uint32_t k = t - fadeStart;
+          if (k > fadeMs) k = fadeMs;
+          lvl = F + (long)(base - F) * (long)k / (long)fadeMs;
+        }
+        out[p] = lvl;
+      }
+      break;
+    }
+    default:
+      for (int p = 0; p < LED_COUNT; p++) out[p] = normalLevel(p);
+  }
 }
 
 static void updateLeds() {
-  if (recoveryMode || apMode) {           // kurtarma / Wi-Fi yok: sabit yan
-    writeAll(fullLevel);
+  if (recoveryMode) {               // kurtarma: sabit tam yan
+    for (int p = 0; p < LED_COUNT; p++) writePos(p, PWM_MAX);
     return;
   }
-
-  if (animActive) {
-    uint32_t nowMs = millis();
-    if (nowMs - animLastMs >= ANIM_STEP_MS) {
-      animLastMs = nowMs;
-      animStep++;
-      if (animStep >= ANIM_TOTAL_STEPS) {
-        animActive = false;
-        syncBlynk();
-      }
-    }
-    if (animActive) {
-      if (animStep < LED_COUNT) {
-        // basamaklar sırayla yanar
-        for (int i = 0; i < LED_COUNT; i++)
-          writeLED(i, i <= animStep ? fullLevel : normalLevel());
-      } else {
-        // yanıp sönme: tek adımda hepsi, çift adımda yarısı
-        int j = animStep - LED_COUNT;
-        for (int k = 0; k < LED_COUNT; k++)
-          writeLED(k, (k % ((j % 2) ? 2 : 1) == 0) ? fullLevel : 0);
-      }
+  if (animId > 0) {
+    uint32_t t = millis() - animStartMs;
+    if (t >= animDurMs) {
+      animId = 0;
+    } else {
+      int out[LED_COUNT];
+      animFrame(t, out);
+      for (int p = 0; p < LED_COUNT; p++) writePos(p, out[p]);
       return;
     }
   }
-
-  writeAll(fullOverride ? fullLevel : normalLevel());
+  writeNormal();
 }
 
 // ---------------------------------------------------------------- yardımcılar
@@ -213,15 +402,45 @@ static int pwmToPct(int pwm) {
   return (clampPwm(pwm) * 100 + PWM_MAX / 2) / PWM_MAX;
 }
 
+static bool anyOn() {
+  for (int p = 0; p < LED_COUNT; p++) if (ledOn[p]) return true;
+  return false;
+}
+
+// Ana seviye: açık basamakların en yükseği (hepsi kapalıysa tümünün en yükseği)
+static int masterLevel() {
+  int m = 0;
+  bool any = anyOn();
+  for (int p = 0; p < LED_COUNT; p++)
+    if ((!any || ledOn[p]) && ledLevel[p] > m) m = ledLevel[p];
+  return m;
+}
+
 static String stateJson() {
-  char buf[256];
-  snprintf(buf, sizeof(buf),
-           "{\"power\":%s,\"full\":%s,\"anim\":%s,\"dim\":%d,\"fullLevel\":%d,"
-           "\"dimPwm\":%d,\"fullPwm\":%d,\"recovery\":%s,\"version\":\"%s\"}",
-           powerOn ? "true" : "false", fullOverride ? "true" : "false",
-           animActive ? "true" : "false", pwmToPct(dimLevel), pwmToPct(fullLevel),
-           dimLevel, fullLevel, recoveryMode ? "true" : "false", FW_VERSION);
-  return String(buf);
+  String s;
+  s.reserve(420);
+  s += F("{\"power\":");      s += anyOn() ? F("true") : F("false");
+  s += F(",\"dim\":");        s += pwmToPct(masterLevel());
+  s += F(",\"full\":");       s += fullOverride ? F("true") : F("false");
+  s += F(",\"fullLevel\":");  s += pwmToPct(fullLevel);
+  s += F(",\"anim\":");       s += animId > 0 ? F("true") : F("false");
+  s += F(",\"animId\":");     s += animId;
+  s += F(",\"animName\":\""); s += ANIMS[animId].name; s += '"';
+  uint32_t left = 0;
+  if (animId > 0) {
+    uint32_t el = millis() - animStartMs;
+    left = el < animDurMs ? (animDurMs - el + 999) / 1000 : 0;
+  }
+  s += F(",\"animLeft\":");   s += left;
+  s += F(",\"leds\":[");
+  for (int p = 0; p < LED_COUNT; p++) {
+    if (p) s += ',';
+    s += '['; s += ledOn[p] ? 1 : 0; s += ','; s += pwmToPct(ledLevel[p]); s += ']';
+  }
+  s += F("],\"reverse\":");   s += reverseOrder ? F("true") : F("false");
+  s += F(",\"recovery\":");   s += recoveryMode ? F("true") : F("false");
+  s += F(",\"version\":\"" FW_VERSION "\"}");
+  return s;
 }
 
 // ---------------------------------------------------------------- HTTP API
@@ -230,125 +449,140 @@ static void sendJson(int code, const String &body) {
   server.send(code, "application/json", body);
 }
 
+static void handleRoot() {
+  server.sendHeader("Cache-Control", "no-store");
+  server.send_P(200, "text/html; charset=utf-8", WEB_UI_HTML);
+}
+
 static void handleState() {
   sendJson(200, stateJson());
 }
 
 static void handleSet() {
-  bool changed = false;
-  if (server.hasArg("power")) { powerOn = server.arg("power").toInt() != 0; changed = true; }
-  if (server.hasArg("full"))  { fullOverride = server.arg("full").toInt() != 0; changed = true; }
-  if (server.hasArg("dim"))   { dimLevel = pctToPwm(server.arg("dim").toInt()); changed = true; }
-  if (server.hasArg("fullLevel")) { fullLevel = pctToPwm(server.arg("fullLevel").toInt()); changed = true; }
+  bool changed = false, persist = false;
+
+  if (server.hasArg("power")) {
+    bool on = server.arg("power").toInt() != 0;
+    for (int p = 0; p < LED_COUNT; p++) ledOn[p] = on;
+    if (!on) { animId = 0; fullOverride = false; }
+    changed = persist = true;
+  }
+  String lv = server.hasArg("level") ? server.arg("level") : server.arg("dim");
+  if (lv.length()) {
+    int pwm = pctToPwm(lv.toInt());
+    for (int p = 0; p < LED_COUNT; p++) ledLevel[p] = pwm;
+    changed = persist = true;
+  }
+  if (server.hasArg("full")) { fullOverride = server.arg("full").toInt() != 0; changed = true; }
+  if (server.hasArg("fullLevel")) {
+    fullLevel = pctToPwm(server.arg("fullLevel").toInt());
+    changed = persist = true;
+  }
+  if (server.hasArg("reverse")) {
+    reverseOrder = server.arg("reverse").toInt() != 0;
+    for (int i = 0; i < LED_COUNT; i++) lastPwm[i] = -1;   // tüm pinleri yeniden yaz
+    changed = persist = true;
+  }
   if (server.hasArg("anim")) {
-    if (server.arg("anim").toInt() != 0) startAnimation();
-    else animActive = false;
+    String a = server.arg("anim");
+    int id = findAnim(a);
+    if (id < 0) {
+      sendJson(400, F("{\"error\":\"bilinmeyen animasyon\"}"));
+      return;
+    }
+    long d = server.hasArg("dur") ? server.arg("dur").toInt() : 0;
+    uint32_t dur = d > 0 ? (uint32_t)d : 0;
+    startAnimation(id, dur);
     changed = true;
   }
-  if (changed) {
-    updateLeds();
-    syncBlynk();
+
+  if (!changed) {
+    sendJson(400, F("{\"error\":\"parametre yok\"}"));
+    return;
   }
-  sendJson(changed ? 200 : 400, stateJson());
+  if (persist) markChanged();
+  updateLeds();
+  sendJson(200, stateJson());
+}
+
+static void handleLed() {
+  int n = server.arg("n").toInt();
+  if (n < 1 || n > LED_COUNT) {
+    sendJson(400, F("{\"error\":\"n 1..6 olmalı\"}"));
+    return;
+  }
+  int p = n - 1;
+  bool changed = false;
+  if (server.hasArg("on"))    { ledOn[p] = server.arg("on").toInt() != 0; changed = true; }
+  if (server.hasArg("level")) { ledLevel[p] = pctToPwm(server.arg("level").toInt()); changed = true; }
+  if (!changed) {
+    sendJson(400, F("{\"error\":\"on veya level gerekli\"}"));
+    return;
+  }
+  markChanged();
+  updateLeds();
+  sendJson(200, stateJson());
+}
+
+static void handleAnims() {
+  String s;
+  s.reserve(700);
+  s += '[';
+  for (int id = 0; id < ANIM_COUNT; id++) {
+    if (id) s += ',';
+    s += F("{\"id\":");    s += id;
+    s += F(",\"key\":\""); s += ANIMS[id].key;
+    s += F("\",\"name\":\""); s += ANIMS[id].name;
+    s += F("\",\"sec\":"); s += ANIMS[id].defaultSec;
+    s += '}';
+  }
+  s += ']';
+  sendJson(200, s);
 }
 
 static void handleInfo() {
-  char buf[320];
+  char buf[360];
   snprintf(buf, sizeof(buf),
            "{\"version\":\"%s\",\"uptime\":%lu,\"heap\":%u,\"rssi\":%d,"
            "\"ip\":\"%s\",\"mac\":\"%s\",\"reset\":\"%s\",\"crashCount\":%u,"
-           "\"sketchSize\":%u,\"freeSketchSpace\":%u}",
+           "\"sketchSize\":%u,\"freeSketchSpace\":%u,\"apMode\":%s}",
            FW_VERSION, (unsigned long)(millis() / 1000), ESP.getFreeHeap(), WiFi.RSSI(),
            WiFi.localIP().toString().c_str(), WiFi.macAddress().c_str(),
            ESP.getResetReason().c_str(), readCrashCount(),
-           ESP.getSketchSize(), ESP.getFreeSketchSpace());
+           ESP.getSketchSize(), ESP.getFreeSketchSpace(), apMode ? "true" : "false");
   sendJson(200, String(buf));
 }
 
-static String deviceSerial() {
-  char s[16];
-  snprintf(s, sizeof(s), "%08X", ESP.getChipId());
-  return String(s);
-}
-
-static void startServices() {
+static void startHttp() {
+  server.on("/", HTTP_GET, handleRoot);
   server.on("/api/state", HTTP_GET, handleState);
   server.on("/api/set", HTTP_GET, handleSet);
+  server.on("/api/led", HTTP_GET, handleLed);
+  server.on("/api/anims", HTTP_GET, handleAnims);
   server.on("/api/info", HTTP_GET, handleInfo);
   server.on("/description.xml", HTTP_GET, []() { SSDP.schema(server.client()); });
-  server.onNotFound([]() { sendJson(404, "{\"error\":\"not found\"}"); });
+  server.onNotFound([]() { sendJson(404, F("{\"error\":\"not found\"}")); });
   server.begin();
+  httpStarted = true;
+  Serial.println("HTTP sunucusu başladı.");
+}
 
+static void startSsdp() {
+  char serial[16];
+  snprintf(serial, sizeof(serial), "%08X", ESP.getChipId());
   SSDP.setSchemaURL("description.xml");
   SSDP.setHTTPPort(80);
   SSDP.setName("Merdiven LED");
-  SSDP.setSerialNumber(deviceSerial());
+  SSDP.setSerialNumber(serial);
   SSDP.setURL("/");
   SSDP.setModelName("StairLED");
   SSDP.setModelNumber(FW_VERSION);
   SSDP.setManufacturer("DIY");
   SSDP.setDeviceType("urn:schemas-upnp-org:device:StairLed:1");
   SSDP.begin();
-
-#if USE_BLYNK
-  Blynk.config(BLYNK_AUTH_TOKEN);   // bağlanmaz; bağlantı loop'ta, zaman aşımıyla
-  lastBlynkTry = millis() - BLYNK_RETRY_MS; // ilk denemeyi hemen yap
-#endif
-
-  servicesStarted = true;
-  Serial.println("Servisler başladı (HTTP, SSDP, Blynk).");
+  ssdpStarted = true;
+  Serial.println("SSDP başladı.");
 }
-
-// ---------------------------------------------------------------- Blynk
-#if USE_BLYNK
-static void syncBlynk() {
-  if (!Blynk.connected()) return;
-  Blynk.virtualWrite(V5, fullOverride ? 1 : 0);
-  Blynk.virtualWrite(V6, (fullOverride || !powerOn) ? 1 : 0);
-  Blynk.virtualWrite(V7, animActive ? 1 : 0);
-  Blynk.virtualWrite(V8, dimLevel);
-  Blynk.virtualWrite(V9, fullLevel);
-}
-
-// Eski uygulamadaki V5/V6 mantığı: V6 açıkken V5 tam/kapalı seçer.
-static int blynkV5 = 0, blynkV6 = 0;
-static void applyBlynkOverride() {
-  if (blynkV6) {
-    fullOverride = blynkV5 != 0;
-    powerOn = blynkV5 != 0;
-  } else {
-    fullOverride = false;
-    powerOn = true;
-  }
-}
-
-BLYNK_WRITE(V5) { blynkV5 = param.asInt(); applyBlynkOverride(); }
-BLYNK_WRITE(V6) { blynkV6 = param.asInt(); applyBlynkOverride(); }
-BLYNK_WRITE(V7) { if (param.asInt()) startAnimation(); else animActive = false; }
-BLYNK_WRITE(V8) { dimLevel = clampPwm(param.asInt()); }
-BLYNK_WRITE(V9) { fullLevel = clampPwm(param.asInt()); }
-
-BLYNK_CONNECTED() {
-  // Uygulamadaki değerleri yükleme: kartın durumu esas; uygulamayı güncelle.
-  syncBlynk();
-}
-
-static void handleBlynk() {
-  if (WiFi.status() != WL_CONNECTED) return;
-  if (Blynk.connected()) {
-    Blynk.run();
-    return;
-  }
-  // Bağlı değilken Blynk.run() çağırmıyoruz: kendi kendine uzun süre bloklayabilir.
-  if (millis() - lastBlynkTry >= BLYNK_RETRY_MS) {
-    lastBlynkTry = millis();
-    Blynk.connect(BLYNK_CONNECT_TIMEOUT_MS);
-  }
-}
-#else
-static void syncBlynk() {}
-static void handleBlynk() {}
-#endif
 
 // ---------------------------------------------------------------- OTA
 static void startOTA() {
@@ -396,8 +630,9 @@ static void handleWifi() {
     return;
   }
 
-  // Bağlı değil: süre dolunca AP aç (STA denemeye devam eder, AP_STA modu)
-  if (!apMode && millis() > WIFI_AP_FALLBACK_MS && !servicesStarted) {
+  // Açılışta ağ yoksa: süre dolunca AP aç (STA denemeye devam eder, AP_STA modu).
+  // Çalışırken ağ koparsa AP açılmaz; kart son durumda kalır ve yeniden bağlanmayı dener.
+  if (!apMode && !httpStarted && millis() > WIFI_AP_FALLBACK_MS) {
     apMode = true;
     IPAddress apIP(192, 168, 10, 1);
     IPAddress subnet(255, 255, 255, 0);
@@ -416,13 +651,20 @@ void setup() {
   Serial.println();
   Serial.printf("Merdiven LED v%s\n", FW_VERSION);
 
+  evaluateResetReason();
+
+  EEPROM.begin(sizeof(Settings));
+  if (!recoveryMode) loadSettings();
+
   analogWriteRange(PWM_MAX);
-  for (int i = 0; i < LED_COUNT; i++) {
-    pinMode(ledPins[i], OUTPUT);
-    writeLED(i, fullLevel);     // açılışta tam yan (eski davranış)
+  for (int i = 0; i < LED_COUNT; i++) pinMode(ledPins[i], OUTPUT);
+  if (recoveryMode) {
+    for (int p = 0; p < LED_COUNT; p++) writePos(p, PWM_MAX);
+  } else {
+    writeNormal();              // kayıtlı son durumla sabit yan
   }
 
-  evaluateResetReason();
+  randomSeed(ESP.getChipId() ^ micros());
 
   WiFi.persistent(false);
   WiFi.setAutoReconnect(true);
@@ -448,18 +690,19 @@ void loop() {
     stableMarked = true;
   }
 
-  if (!recoveryMode && !servicesStarted && nowMs > SAFE_WINDOW_MS &&
-      WiFi.status() == WL_CONNECTED) {
-    startServices();
+  if (!recoveryMode && nowMs > SAFE_WINDOW_MS) {
+    bool sta = WiFi.status() == WL_CONNECTED;
+    if (!httpStarted && (sta || apMode)) startHttp();
+    if (httpStarted && !ssdpStarted && sta) startSsdp();
   }
 
-  if (servicesStarted) {
-    server.handleClient();
-    handleBlynk();
-  }
+  if (httpStarted) server.handleClient();
 
-  if (nowMs > SAFE_WINDOW_MS || recoveryMode || apMode) {
-    updateLeds();
+  if (nowMs > SAFE_WINDOW_MS || recoveryMode) updateLeds();
+
+  if (saveDirty && nowMs - lastChangeMs >= SAVE_DELAY_MS) {
+    saveDirty = false;
+    saveSettings();
   }
 
   delay(10);   // Wi-Fi yığınına zaman tanı; OTA'yı geciktirmeyecek kadar kısa
