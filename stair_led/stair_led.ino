@@ -40,7 +40,7 @@
   | LED5 | D7 (GPIO13)  |
   | LED6 | D8 (GPIO15)  |
 
-  secrets.h içinde gerekenler: WIFI_SSID, WIFI_PASSWORD
+  secrets.h içinde gerekenler: WIFI_SSID, WIFI_PASSWORD, AP_SSID, AP_PASSWORD (8-63 karakter)
   İsteğe bağlı: #define OTA_PASSWORD "..."   // tanımlanırsa OTA şifreli olur
 */
 
@@ -53,6 +53,9 @@
 #include <EEPROM.h>
 #include <math.h>
 #include "web_ui.h"
+
+static_assert(sizeof(AP_PASSWORD) - 1 >= 8 && sizeof(AP_PASSWORD) - 1 <= 63,
+              "secrets.h: AP_PASSWORD 8-63 karakter olmali (WPA2)");
 
 // ---------------------------------------------------------------- ayarlar
 #define FW_VERSION "3.0.0"
@@ -638,7 +641,7 @@ static void handleWifi() {
     IPAddress subnet(255, 255, 255, 0);
     WiFi.mode(WIFI_AP_STA);
     WiFi.softAPConfig(apIP, apIP, subnet);
-    WiFi.softAP("ESP_AP", "esp123456");
+    WiFi.softAP(AP_SSID, AP_PASSWORD);
     Serial.print("Wi-Fi yok, AP açıldı: ");
     Serial.println(WiFi.softAPIP());
     startOTA();

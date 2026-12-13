@@ -7,6 +7,17 @@ Hiçbir buluta bağımlı değildir.
 ## Klasörler
 
 - `stair_led/` — ESP8266 firmware (Arduino). `secrets.h` repoda yok (bkz. `.gitignore`).
+
+`stair_led/secrets.h` örneği:
+
+```cpp
+#pragma once
+constexpr char WIFI_SSID[] = "ev-agi";
+constexpr char WIFI_PASSWORD[] = "...";
+constexpr char AP_SSID[] = "ESP_AP";          // açılışta Wi-Fi yoksa açılan yedek ağ
+constexpr char AP_PASSWORD[] = "...";         // 8-63 karakter
+// #define OTA_PASSWORD "..."                 // isteğe bağlı
+```
 - `smartthings-edge/` — SmartThings Edge sürücüsü (hub üzerinde çalışır, bulut gerekmez).
 
 ## OTA güvenliği
@@ -29,7 +40,7 @@ Yüklemeden sonra kontrol: `http://<kart-ip>/api/info` (sürüm, reset nedeni, �
 | İnternet yok, hub açık | Hub'daki rutinler yerel çalışır; web sayfası çalışır. SmartThings uygulaması bulut gerektirdiği için çalışmaz. |
 | Hub (TV) kapalı | Kart son durumda kalır, animasyonlar kendi süresini bitirir; web sayfası çalışır. Hub dönünce sürücü durumu eşitler. |
 | Wi-Fi çalışırken koptu | Kart son durumda kalır, yeniden bağlanmayı dener. |
-| Açılışta Wi-Fi yok | 60 sn sonra `ESP_AP` (şifre `esp123456`) açılır; web sayfası ve OTA `192.168.10.1` adresinde. Ev ağı gelince AP kapanır. |
+| Açılışta Wi-Fi yok | 60 sn sonra yedek erişim noktası açılır (ad ve şifre `secrets.h` içinde: `AP_SSID`, `AP_PASSWORD`); web sayfası ve OTA `192.168.10.1` adresinde. Ev ağı gelince AP kapanır. |
 | Elektrik kesildi | Basamak açık/kapalı, seviyeler, tam parlaklık seviyesi ve ters sıra flash'a kayıtlıdır; aynı durumda açılır. |
 | Kartın IP'si değişti | Sürücü SSDP ile kartı yeniden bulur. |
 
