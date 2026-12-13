@@ -5,7 +5,10 @@ local log = require "log"
 local discovery = require "discovery"
 local api = require "api"
 
-local PROFILE = "stair-led.v2"
+local PROFILE = "stair-led.v3"
+local DURUM_ID = "aboutwinter53853.durum"
+local durum_ok, durum_cap = pcall(function() return capabilities[DURUM_ID] end)
+if not durum_ok then durum_cap = nil end
 local MAX_FAILS = 3
 local STEP_COUNT = 6
 local OFF_MODE = "Kapalı"
@@ -89,6 +92,20 @@ local function emit_state(device, st)
     local mode = st.anim and st.animName or OFF_MODE
     set_attr(device, "animation", capabilities.mode, "mode", mode, capabilities.mode.mode(mode))
   end
+  if st.ezan ~= nil then
+    set_switch(device, "ezan", st.ezan)
+    local text
+    if not st.timeOk then text = "Saat bekleniyor (internet)"
+    elseif (tonumber(st.ezanActive) or 0) > 0 then text = "Şimdi: " .. tostring(st.ezanName)
+    elseif st.next and st.next ~= "" then text = "Sıradaki: " .. st.next
+    else text = "Bugünün vakitleri bitti" end
+    if not st.ezan then text = "Kapalı · " .. text end
+    local comp = device.profile.components.ezan
+    if durum_cap and comp and device:supports_capability_by_id(DURUM_ID, "ezan")
+        and device:get_latest_state("ezan", DURUM_ID, "status") ~= text then
+      device:emit_component_event(comp, durum_cap.status(text, { visibility = { displayed = false } }))
+    end
+  end
   if type(st.leds) == "table" then
     for n = 1, STEP_COUNT do
       local l = st.leds[n]
@@ -167,6 +184,8 @@ local function switch_cmd(value)
       send_led(device, n, { on = value })
     elseif c == "full" then
       send(device, { full = value })
+    elseif c == "ezan" then
+      send(device, { ezan = value })
     elseif c == "animation" then
       start_anim(device, value == 1 and (device:get_field("last_anim") or 1) or 0)
     else
@@ -204,8 +223,8 @@ end
 
 ---------------------------------------------------------------- yaşam döngüsü
 local function device_init(driver, device)
-  -- v1 profilinden (basamaksız) v2'ye geçiş
-  if not device.profile.components.step1 then
+  -- eski profillerden (v1: basamaksız, v2: ezansız) v3'e geçiş
+  if not device.profile.components.ezan then
     log.info("Profil " .. PROFILE .. " olarak güncelleniyor")
     device:try_update_metadata({ profile = PROFILE })
   end

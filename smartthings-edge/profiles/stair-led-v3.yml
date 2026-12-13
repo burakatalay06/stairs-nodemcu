@@ -1,0 +1,120 @@
+name: stair-led.v3
+components:
+  - id: main
+    label: Merdiven Işığı
+    capabilities:
+      - id: switch
+        version: 1
+      - id: switchLevel
+        version: 1
+      - id: refresh
+        version: 1
+    categories:
+      - name: Light
+  - id: animation
+    label: Animasyon
+    capabilities:
+      - id: mode
+        version: 1
+      - id: switch
+        version: 1
+    categories:
+      - name: Light
+  - id: full
+    label: Tam Parlaklık
+    capabilities:
+      - id: switch
+        version: 1
+      - id: switchLevel
+        version: 1
+    categories:
+      - name: Light
+  - id: ezan
+    label: Ezan Vakitleri
+    capabilities:
+      - id: switch
+        version: 1
+      - id: aboutwinter53853.durum
+        version: 1
+    categories:
+      - name: Light
+  - id: step1
+    label: Basamak 1 (en alt)
+    capabilities:
+      - id: switch
+        version: 1
+      - id: switchLevel
+        version: 1
+    categories:
+      - name: Light
+  - id: step2
+    label: Basamak 2
+    capabilities:
+      - id: switch
+        version: 1
+      - id: switchLevel
+        version: 1
+    categories:
+      - name: Light
+  - id: step3
+    label: Basamak 3
+    capabilities:
+      - id: switch
+        version: 1
+      - id: switchLevel
+        version: 1
+    categories:
+      - name: Light
+  - id: step4
+    label: Basamak 4
+    capabilities:
+      - id: switch
+        version: 1
+      - id: switchLevel
+        version: 1
+    categories:
+      - name: Light
+  - id: step5
+    label: Basamak 5
+    capabilities:
+      - id: switch
+        version: 1
+      - id: switchLevel
+        version: 1
+    categories:
+      - name: Light
+  - id: step6
+    label: Basamak 6 (en üst)
+    capabilities:
+      - id: switch
+        version: 1
+      - id: switchLevel
+        version: 1
+    categories:
+      - name: Light
+preferences:
+  - name: animDuration
+    title: Animasyon süresi (sn)
+    description: 0 = her animasyonun varsayılan süresi
+    required: false
+    preferenceType: integer
+    definition:
+      minimum: 0
+      maximum: 3600
+      default: 0
+  - name: ipAddress
+    title: IP adresi (auto = otomatik)
+    description: Otomatik keşif çalışmazsa kartın IP adresini girin
+    required: false
+    preferenceType: string
+    definition:
+      stringType: text
+      default: auto
+  - name: pollInterval
+    title: Durum sorgulama aralığı (sn)
+    required: false
+    preferenceType: integer
+    definition:
+      minimum: 5
+      maximum: 300
+      default: 15

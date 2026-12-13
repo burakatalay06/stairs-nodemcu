@@ -17,6 +17,11 @@
 
   Basamak numarası: 1 = en alt basamak. Kablolama ters ise ayarlardan "ters sıra" açılır.
 
+  Ezan modu: vakitler kartta, Diyanet yöntemiyle Ankara (Etimesgut dahil merkez) için
+  hesaplanır (prayer_times.h); saat internetten (NTP) alınır. Ezan vaktinde 5 dakika boyunca
+  vakit sırası kadar alt basamak nefes gibi yanar: Sabah 1, Öğle 2, İkindi 3, Akşam 4, Yatsı 5.
+  Saat bilinmiyorsa (internet yok, açılıştan sonra henüz eşitlenmedi) desen gösterilmez.
+
   Yerel HTTP API (port 80):
     GET /                                   -> web kontrol sayfası
     GET /api/state                          -> JSON durum
@@ -26,8 +31,13 @@
     GET /api/set?fullLevel=0..100           -> tam parlaklık / animasyon seviyesi (%)
     GET /api/set?anim=<id|anahtar>&dur=sn   -> animasyon başlat (0/none = durdur)
     GET /api/set?reverse=0|1                -> basamak sırasını ters çevir
+    GET /api/set?ezan=0|1                   -> ezan modu (vakitlerde basamak deseni)
+    GET /api/set?sabahOfs=0..90             -> sabah ezanı imsaktan kaç dk sonra
+    GET /api/set?ezanTest=1..5              -> deseni 20 sn önizle (0 = bitir)
+    GET /api/set?ezanSkip=1                 -> şu anki ezan desenini bitir
     GET /api/led?n=1..6&on=0|1&level=0..100 -> tek basamak
     GET /api/anims                          -> animasyon listesi
+    GET /api/ezan                           -> bugünün vakitleri
     GET /api/info                           -> sürüm, uptime, heap, reset nedeni
     GET /description.xml                    -> SSDP cihaz tanımı (SmartThings keşfi)
 
@@ -52,13 +62,15 @@
 #include <ArduinoOTA.h>
 #include <EEPROM.h>
 #include <math.h>
+#include <time.h>
+#include "prayer_times.h"
 #include "web_ui.h"
 
 static_assert(sizeof(AP_PASSWORD) - 1 >= 8 && sizeof(AP_PASSWORD) - 1 <= 63,
               "secrets.h: AP_PASSWORD 8-63 karakter olmali (WPA2)");
 
 // ---------------------------------------------------------------- ayarlar
-#define FW_VERSION "3.0.0"
+#define FW_VERSION "3.1.0"
 static const char *HOSTNAME = "esp-led-system";
 
 static const uint32_t SAFE_WINDOW_MS      = 30000;   // açılışta sadece Wi-Fi + OTA
@@ -67,6 +79,9 @@ static const uint32_t STABLE_MS           = 300000;  // bu kadar çalışınca �
 static const uint8_t  CRASH_LIMIT         = 3;
 static const uint32_t SAVE_DELAY_MS       = 5000;    // son değişiklikten bu kadar sonra flash'a yaz
 static const uint32_t ANIM_MAX_SEC        = 3600;
+static const uint32_t EZAN_SHOW_SEC       = 300;     // ezan deseni süresi
+static const uint32_t EZAN_TEST_MS        = 20000;   // önizleme süresi
+static const char    *TZ_TURKEY           = "<+03>-3";
 
 static const int PWM_MAX = 1023;
 static const int LED_COUNT = 6;
@@ -106,6 +121,21 @@ uint32_t animStartMs = 0;
 uint32_t animDurMs   = 0;
 int      twinkleBuf[LED_COUNT] = {0};
 uint32_t twinkleLastDecay = 0, twinkleLastSpark = 0;
+
+// ezan modu
+static const char *const VAKIT_NAMES[5] = {"Sabah", "Öğle", "İkindi", "Akşam", "Yatsı"};
+static const int VAKIT_IDX[5] = {prayer::IMSAK, prayer::OGLE, prayer::IKINDI, prayer::AKSAM, prayer::YATSI};
+bool     ezanEnabled   = true;
+uint8_t  sabahOfs      = 0;      // sabah ezanı imsaktan kaç dk sonra
+bool     timeStarted   = false;
+int      vakitDay      = -1;     // vakitMin'in hesaplandığı gün (tm_yday), -1 = yeniden hesapla
+int      vakitMin[5]   = {0};    // günün başından dakika
+int      ezanActive    = 0;      // 1..5 = şu an gösterilen vakit
+uint32_t ezanLeftSec   = 0;
+int      ezanSkipped   = 0;      // atlanan vaktin numarası (aynı gün)
+int      ezanTest      = 0;      // önizleme
+uint32_t ezanTestStart = 0;
+uint32_t lastEzanTick  = 0;
 
 // sistem
 bool otaStarted    = false;
@@ -162,7 +192,7 @@ static void evaluateResetReason() {
 }
 
 // ---------------------------------------------------------------- kalıcı ayarlar (EEPROM)
-struct Settings {
+struct SettingsV1 {          // v3.0 düzeni; yükseltmede okunup v2'ye aktarılır
   uint32_t magic;
   uint8_t  version;
   uint8_t  reverse;
@@ -171,8 +201,21 @@ struct Settings {
   uint16_t fullLevel;
   uint32_t crc;
 };
+struct Settings {
+  uint32_t magic;
+  uint8_t  version;
+  uint8_t  reverse;
+  uint8_t  ledOn[LED_COUNT];
+  uint16_t ledLevel[LED_COUNT];
+  uint16_t fullLevel;
+  uint8_t  ezan;
+  uint8_t  sabahOfs;
+  uint32_t crc;
+};
 static const uint32_t SETTINGS_MAGIC = 0x4C454453; // "LEDS"
-static const uint8_t  SETTINGS_VERSION = 1;
+static const uint8_t  SETTINGS_VERSION = 2;
+
+static void markChanged();
 
 static uint32_t crc32(const uint8_t *d, size_t n) {
   uint32_t c = 0xFFFFFFFF;
@@ -190,10 +233,21 @@ static inline int clampPwm(int v) {
 static void loadSettings() {
   Settings s;
   EEPROM.get(0, s);
-  if (s.magic != SETTINGS_MAGIC || s.version != SETTINGS_VERSION ||
-      s.crc != crc32((const uint8_t *)&s, offsetof(Settings, crc))) {
-    Serial.println("Kayıtlı ayar yok, varsayılanlar kullanılıyor.");
-    return;
+  if (s.magic == SETTINGS_MAGIC && s.version == SETTINGS_VERSION &&
+      s.crc == crc32((const uint8_t *)&s, offsetof(Settings, crc))) {
+    ezanEnabled = s.ezan != 0;
+    sabahOfs = s.sabahOfs > 90 ? 90 : s.sabahOfs;
+  } else {
+    SettingsV1 v1;                   // eski sürümden yükseltme: ışık ayarlarını koru
+    EEPROM.get(0, v1);
+    if (v1.magic != SETTINGS_MAGIC || v1.version != 1 ||
+        v1.crc != crc32((const uint8_t *)&v1, offsetof(SettingsV1, crc))) {
+      Serial.println("Kayıtlı ayar yok, varsayılanlar kullanılıyor.");
+      return;
+    }
+    memcpy(&s, &v1, offsetof(SettingsV1, crc));
+    Serial.println("v1 ayarları aktarıldı.");
+    markChanged();                   // yeni düzende kaydet
   }
   reverseOrder = s.reverse != 0;
   for (int i = 0; i < LED_COUNT; i++) {
@@ -215,11 +269,14 @@ static void saveSettings() {
     s.ledLevel[i] = (uint16_t)ledLevel[i];
   }
   s.fullLevel = (uint16_t)fullLevel;
+  s.ezan = ezanEnabled ? 1 : 0;
+  s.sabahOfs = sabahOfs;
   s.crc = crc32((const uint8_t *)&s, offsetof(Settings, crc));
 
   Settings old;
   EEPROM.get(0, old);
   if (memcmp(&old, &s, sizeof(s)) == 0) return;  // değişmediyse flash'ı yıpratma
+  // not: v1'den geçişte eski yapı daha kısa; memcmp farkı görür ve yazar
   EEPROM.put(0, s);
   EEPROM.commit();
   Serial.println("Ayarlar kaydedildi.");
@@ -375,9 +432,89 @@ static void animFrame(uint32_t t, int out[LED_COUNT]) {
   }
 }
 
+// ---------------------------------------------------------------- ezan modu
+static bool timeValid() {
+  return time(nullptr) > 1700000000;   // NTP ile eşitlendi mi
+}
+
+static void startTimeSync() {
+  if (timeStarted) return;
+  configTime(TZ_TURKEY, "pool.ntp.org", "time.google.com", "tr.pool.ntp.org");  // bloklamaz
+  timeStarted = true;
+  Serial.println("Saat eşitleme (NTP) başladı.");
+}
+
+// Saniyede bir: bugünün vakitlerini (gerekirse) hesapla, gösterilecek vakti bul.
+static void ezanTick() {
+  ezanActive = 0;
+  ezanLeftSec = 0;
+  if (!timeValid()) return;
+  time_t now = time(nullptr);
+  struct tm lt;
+  localtime_r(&now, &lt);
+  if (lt.tm_yday != vakitDay) {
+    int out[prayer::COUNT];
+    prayer::compute(lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday, out);
+    for (int k = 0; k < 5; k++) vakitMin[k] = out[VAKIT_IDX[k]];
+    vakitMin[0] += sabahOfs;
+    ezanSkipped = 0;                 // yeni gün / yeni ayar: atlamayı unut
+    vakitDay = lt.tm_yday;
+    Serial.printf("Vakitler: %02d:%02d %02d:%02d %02d:%02d %02d:%02d %02d:%02d\n",
+                  vakitMin[0] / 60, vakitMin[0] % 60, vakitMin[1] / 60, vakitMin[1] % 60,
+                  vakitMin[2] / 60, vakitMin[2] % 60, vakitMin[3] / 60, vakitMin[3] % 60,
+                  vakitMin[4] / 60, vakitMin[4] % 60);
+  }
+  if (!ezanEnabled) return;
+  int32_t sec = lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec;
+  for (int k = 0; k < 5; k++) {
+    int32_t start = (int32_t)vakitMin[k] * 60;
+    if (sec >= start && sec < start + (int32_t)EZAN_SHOW_SEC) {
+      if (ezanSkipped == k + 1) return;
+      ezanActive = k + 1;
+      ezanLeftSec = start + EZAN_SHOW_SEC - sec;
+      return;
+    }
+  }
+  if (ezanSkipped) ezanSkipped = 0;   // vakit penceresi bitti
+}
+
+// Sıradaki vakit (0..4), bugün kalmadıysa -1
+static int nextVakit() {
+  if (!timeValid() || vakitDay < 0) return -1;
+  time_t now = time(nullptr);
+  struct tm lt;
+  localtime_r(&now, &lt);
+  int m = lt.tm_hour * 60 + lt.tm_min;
+  for (int k = 0; k < 5; k++) if (vakitMin[k] > m) return k;
+  return -1;
+}
+
+// Vakit sırası kadar alt basamak nefes gibi yanar, diğerleri söner.
+static void ezanFrame(int n, uint32_t t, int out[LED_COUNT]) {
+  float ph = (t % 3000) / 3000.0f;
+  float v = (1.0f - cosf(ph * 2.0f * (float)PI)) * 0.5f;
+  int lvl = (int)(fullLevel * (0.15f + 0.85f * v));
+  for (int p = 0; p < LED_COUNT; p++) out[p] = (p < n) ? lvl : 0;
+}
+
+static int ezanShowing() {
+  if (ezanTest > 0) {
+    if (millis() - ezanTestStart < EZAN_TEST_MS) return ezanTest;
+    ezanTest = 0;
+  }
+  return ezanActive;
+}
+
 static void updateLeds() {
   if (recoveryMode) {               // kurtarma: sabit tam yan
     for (int p = 0; p < LED_COUNT; p++) writePos(p, PWM_MAX);
+    return;
+  }
+  int ez = ezanShowing();
+  if (ez > 0 && (ezanTest > 0 || animId == 0)) {   // önizleme her şeyin önünde; ezan animasyondan sonra
+    int out[LED_COUNT];
+    ezanFrame(ez, millis(), out);
+    for (int p = 0; p < LED_COUNT; p++) writePos(p, out[p]);
     return;
   }
   if (animId > 0) {
@@ -390,6 +527,12 @@ static void updateLeds() {
       for (int p = 0; p < LED_COUNT; p++) writePos(p, out[p]);
       return;
     }
+  }
+  if (ez > 0) {                      // animasyon az önce bitti, ezan vakti sürüyor
+    int out[LED_COUNT];
+    ezanFrame(ez, millis(), out);
+    for (int p = 0; p < LED_COUNT; p++) writePos(p, out[p]);
+    return;
   }
   writeNormal();
 }
@@ -421,7 +564,7 @@ static int masterLevel() {
 
 static String stateJson() {
   String s;
-  s.reserve(420);
+  s.reserve(640);
   s += F("{\"power\":");      s += anyOn() ? F("true") : F("false");
   s += F(",\"dim\":");        s += pwmToPct(masterLevel());
   s += F(",\"full\":");       s += fullOverride ? F("true") : F("false");
@@ -442,6 +585,21 @@ static String stateJson() {
   }
   s += F("],\"reverse\":");   s += reverseOrder ? F("true") : F("false");
   s += F(",\"recovery\":");   s += recoveryMode ? F("true") : F("false");
+  int ez = ezanShowing();
+  s += F(",\"ezan\":");       s += ezanEnabled ? F("true") : F("false");
+  s += F(",\"timeOk\":");     s += timeValid() ? F("true") : F("false");
+  s += F(",\"ezanActive\":"); s += ez;
+  s += F(",\"ezanName\":\""); if (ez > 0) s += VAKIT_NAMES[ez - 1]; s += '"';
+  s += F(",\"ezanLeft\":");   s += (ezanTest > 0) ? 0 : ezanLeftSec;
+  int nv = nextVakit();
+  s += F(",\"next\":\"");
+  if (nv >= 0) {
+    char b[24];
+    snprintf(b, sizeof(b), "%s %02d:%02d", VAKIT_NAMES[nv], vakitMin[nv] / 60, vakitMin[nv] % 60);
+    s += b;
+  }
+  s += '"';
+  s += F(",\"sabahOfs\":");   s += sabahOfs;
   s += F(",\"version\":\"" FW_VERSION "\"}");
   return s;
 }
@@ -485,6 +643,30 @@ static void handleSet() {
     reverseOrder = server.arg("reverse").toInt() != 0;
     for (int i = 0; i < LED_COUNT; i++) lastPwm[i] = -1;   // tüm pinleri yeniden yaz
     changed = persist = true;
+  }
+  if (server.hasArg("ezan")) {
+    ezanEnabled = server.arg("ezan").toInt() != 0;
+    ezanTick();
+    changed = persist = true;
+  }
+  if (server.hasArg("sabahOfs")) {
+    long v = server.arg("sabahOfs").toInt();
+    sabahOfs = v < 0 ? 0 : (v > 90 ? 90 : (uint8_t)v);
+    vakitDay = -1;                   // yeniden hesapla
+    ezanTick();
+    changed = persist = true;
+  }
+  if (server.hasArg("ezanTest")) {
+    long v = server.arg("ezanTest").toInt();
+    ezanTest = (v >= 1 && v <= 5) ? (int)v : 0;
+    ezanTestStart = millis();
+    changed = true;
+  }
+  if (server.hasArg("ezanSkip")) {
+    ezanTest = 0;
+    if (ezanActive > 0) ezanSkipped = ezanActive;
+    ezanTick();
+    changed = true;
   }
   if (server.hasArg("anim")) {
     String a = server.arg("anim");
@@ -543,6 +725,35 @@ static void handleAnims() {
   sendJson(200, s);
 }
 
+static void handleEzan() {
+  String s;
+  s.reserve(300);
+  s += F("{\"timeOk\":"); s += timeValid() ? F("true") : F("false");
+  s += F(",\"enabled\":"); s += ezanEnabled ? F("true") : F("false");
+  s += F(",\"sabahOfs\":"); s += sabahOfs;
+  s += F(",\"vakitler\":[");
+  if (vakitDay >= 0) {
+    for (int k = 0; k < 5; k++) {
+      char b[40];
+      snprintf(b, sizeof(b), "%s{\"name\":\"%s\",\"time\":\"%02d:%02d\"}", k ? "," : "",
+               VAKIT_NAMES[k], vakitMin[k] / 60, vakitMin[k] % 60);
+      s += b;
+    }
+  }
+  s += ']';
+  if (timeValid()) {
+    time_t now = time(nullptr);
+    struct tm lt;
+    localtime_r(&now, &lt);
+    char b[40];
+    snprintf(b, sizeof(b), ",\"now\":\"%04d-%02d-%02d %02d:%02d:%02d\"", lt.tm_year + 1900,
+             lt.tm_mon + 1, lt.tm_mday, lt.tm_hour, lt.tm_min, lt.tm_sec);
+    s += b;
+  }
+  s += '}';
+  sendJson(200, s);
+}
+
 static void handleInfo() {
   char buf[360];
   snprintf(buf, sizeof(buf),
@@ -563,6 +774,7 @@ static void startHttp() {
   server.on("/api/led", HTTP_GET, handleLed);
   server.on("/api/anims", HTTP_GET, handleAnims);
   server.on("/api/info", HTTP_GET, handleInfo);
+  server.on("/api/ezan", HTTP_GET, handleEzan);
   server.on("/description.xml", HTTP_GET, []() { SSDP.schema(server.client()); });
   server.onNotFound([]() { sendJson(404, F("{\"error\":\"not found\"}")); });
   server.begin();
@@ -697,6 +909,11 @@ void loop() {
     bool sta = WiFi.status() == WL_CONNECTED;
     if (!httpStarted && (sta || apMode)) startHttp();
     if (httpStarted && !ssdpStarted && sta) startSsdp();
+    if (sta && !timeStarted) startTimeSync();
+    if (nowMs - lastEzanTick >= 1000) {
+      lastEzanTick = nowMs;
+      ezanTick();
+    }
   }
 
   if (httpStarted) server.handleClient();

@@ -31,6 +31,13 @@ small{color:var(--mut)}
 <div class="r"><label>Süre (sn)</label><input id="du" type="number" min="0" max="3600" value="0"><small>0 = varsayılan</small></div>
 <div id="as"><small></small></div></div>
 
+<div class="c"><h2>Ezan Vakitleri <small>(Ankara · Diyanet)</small></h2>
+<div class="r"><button id="ez" class="t">—</button><span id="ezs"></span></div>
+<div id="ezv" class="g"></div>
+<div class="r"><label>Önizle</label><span id="ezt"></span></div>
+<div class="r"><label>Sabah</label><input id="sof" type="number" min="0" max="90"><small>imsaktan kaç dk sonra okunuyor</small></div>
+<small>Vakitte 5 dk boyunca vakit sırası kadar alt basamak yanar: Sabah 1 … Yatsı 5.</small></div>
+
 <div class="c"><h2>Basamaklar <small>(1 = en alt)</small></h2><div id="ls"></div></div>
 
 <div class="c"><h2>Ayarlar</h2>
@@ -49,12 +56,20 @@ if(document.activeElement!==$('lv')){$('lv').value=j.dim}$('lvv').textContent=j.
 if(document.activeElement!==$('fl')){$('fl').value=j.fullLevel}$('flv').textContent=j.fullLevel+'%';
 document.querySelectorAll('#an button').forEach(b=>b.classList.toggle('on',+b.dataset.id===j.animId&&j.animId>0));
 $('as').firstChild.textContent=j.anim?('Oynuyor: '+j.animName+' · '+j.animLeft+' sn kaldı'):'';
+tog($('ez'),j.ezan,'Açık','Kapalı');
+$('ezs').innerHTML=!j.timeOk?'<small>Saat bekleniyor (internet)</small>':j.ezanActive?('<b>'+j.ezanName+'</b> '+(j.ezanLeft?Math.ceil(j.ezanLeft/60)+' dk ':'')+'<button id="esk">Bitir</button>'):(j.next?'<small>Sıradaki: '+j.next+'</small>':'');
+if($('esk'))$('esk').onclick=()=>q('/api/set?ezanSkip=1');
+if(document.activeElement!==$('sof'))$('sof').value=j.sabahOfs;
 const ls=$('ls');if(!ls.children.length){for(let i=6;i>=1;i--){const d=document.createElement('div');d.className='r';
 d.innerHTML='<label>Basamak '+i+'</label><button class="t" data-n="'+i+'">—</button><input type="range" min="0" max="100" data-n="'+i+'"><span class="v"></span>';ls.appendChild(d)}
 ls.querySelectorAll('button').forEach(b=>b.onclick=()=>q('/api/led?n='+b.dataset.n+'&on='+(S.leds[b.dataset.n-1][0]?0:1)));
 ls.querySelectorAll('input').forEach(r=>{r.oninput=()=>r.nextElementSibling.textContent=r.value+'%';r.onchange=()=>q('/api/led?n='+r.dataset.n+'&on=1&level='+r.value)})}
 ls.querySelectorAll('.r').forEach(d=>{const n=+d.querySelector('button').dataset.n,l=j.leds[n-1],r=d.querySelector('input');
 tog(d.querySelector('button'),!!l[0],'Açık','Kapalı');if(document.activeElement!==r)r.value=l[1];d.querySelector('.v').textContent=l[1]+'%'})}
+$('ez').onclick=()=>q('/api/set?ezan='+(S&&S.ezan?0:1));
+$('sof').onchange=()=>q('/api/set?sabahOfs='+(+$('sof').value||0)).then(ezl);
+['Sabah','Öğle','İkindi','Akşam','Yatsı'].forEach((n,i)=>{const b=document.createElement('button');b.textContent=(i+1)+' '+n;b.onclick=()=>q('/api/set?ezanTest='+(i+1));$('ezt').appendChild(b)});
+function ezl(){fetch('/api/ezan').then(r=>r.json()).then(e=>{$('ezv').innerHTML=e.vakitler.map(v=>'<div><small>'+v.name+'</small> <b>'+v.time+'</b></div>').join('')||'<small>Saat bekleniyor</small>'}).catch(()=>{})}
 $('pw').onclick=()=>q('/api/set?power='+(S&&S.power?0:1));
 $('fu').onclick=()=>q('/api/set?full='+(S&&S.full?0:1));
 $('rv').onclick=()=>q('/api/set?reverse='+(S&&S.reverse?0:1));
@@ -63,5 +78,5 @@ $('fl').oninput=()=>$('flv').textContent=$('fl').value+'%';$('fl').onchange=()=>
 fetch('/api/anims').then(r=>r.json()).then(a=>{const g=$('an');a.forEach(x=>{const b=document.createElement('button');
 b.textContent=x.id?x.name:'Durdur';b.dataset.id=x.id;b.onclick=()=>q('/api/set?anim='+x.id+(x.id?'&dur='+(+$('du').value||0):''));g.appendChild(b)});if(S)render(S)});
 function info(){fetch('/api/info').then(r=>r.json()).then(i=>{$('inf').textContent='IP '+i.ip+' · sinyal '+i.rssi+' dBm · açık '+Math.floor(i.uptime/60)+' dk · bellek '+i.heap+' B'}).catch(()=>{})}
-function poll(){if(!busy)q('/api/state')}poll();info();setInterval(poll,3000);setInterval(info,30000);
+function poll(){if(!busy)q('/api/state')}poll();info();setInterval(poll,3000);setInterval(info,30000);ezl();setInterval(ezl,60000);
 </script></body></html>)HTML";

@@ -46,8 +46,9 @@ Yüklemeden sonra kontrol: `http://<kart-ip>/api/info` (sürüm, reset nedeni, �
 | Hub (TV) kapalı | Kart son durumda kalır, animasyonlar kendi süresini bitirir; web sayfası çalışır. Hub dönünce sürücü durumu eşitler. |
 | Wi-Fi çalışırken koptu | Kart son durumda kalır, yeniden bağlanmayı dener. |
 | Açılışta Wi-Fi yok | 60 sn sonra yedek erişim noktası açılır (ad ve şifre `secrets.h` içinde: `AP_SSID`, `AP_PASSWORD`); web sayfası ve OTA `192.168.10.1` adresinde. Ev ağı gelince AP kapanır. |
-| Elektrik kesildi | Basamak açık/kapalı, seviyeler, tam parlaklık seviyesi ve ters sıra flash'a kayıtlıdır; aynı durumda açılır. |
+| Elektrik kesildi | Basamak açık/kapalı, seviyeler, tam parlaklık seviyesi, ters sıra ve ezan ayarları flash'a kayıtlıdır; aynı durumda açılır. |
 | Kartın IP'si değişti | Sürücü SSDP ile kartı yeniden bulur. |
+| İnternet yok (ezan modu) | Vakitler kartta hesaplanır; saat bir kez eşitlendiyse desenler sürer. Açılışta internet yoksa saat bilinmediği için desen gösterilmez. |
 
 Animasyonlar her zaman sınırlı sürelidir (varsayılan 8–30 sn, en fazla 1 saat).
 
@@ -73,6 +74,22 @@ Sayfa harici kaynak kullanmaz; sadece yerel ağda çalışır ve şifresizdir.
 
 Animasyonlar "Tam Parlaklık" seviyesini kullanır. Basamak 1 = en alt; ters ise ayarlardan "Ters sıra" açılır.
 
+## Ezan modu
+
+Ezan vaktinde 5 dakika boyunca vakit sırası kadar alt basamak nefes gibi yanar, diğerleri söner:
+Sabah 1, Öğle 2, İkindi 3, Akşam 4, Yatsı 5 basamak. Işıklar kapalıyken de gösterilir; çalan animasyon
+bitene kadar beklenir. Süre dolunca ışıklar önceki haline döner.
+
+- Vakitler kartta hesaplanır (`stair_led/prayer_times.h`): Diyanet yöntemi (İmsak 18°, Yatsı 17°,
+  İkindi gölge boyu 1) ve Diyanet'in 2026 Ankara takvimine oturtulmuş temkin/mevsim düzeltmesi.
+  Diyanet'in 377 günlük takvimiyle en büyük fark 1 dk; 2026 ile 2031 karşılaştırmasında sapma yok.
+  Etimesgut, Diyanet'te Ankara merkez takvimini kullanır.
+- Saat NTP'den alınır (saatte bir yenilenir), saat dilimi UTC+3.
+- Sabah deseni imsakta başlar; ezan daha geç okunuyorsa web sayfasından "Sabah" dakikası girilir.
+- Aç/kapat SmartThings'teki **Ezan Vakitleri** bileşeninden veya web sayfasından; ayar flash'a kaydedilir.
+- Doğrulama: `g++ -O2 -I stair_led tests/prayer/check.cpp -o /tmp/pc && /tmp/pc tests/prayer/diyanet_ankara.txt`
+  (takvim: Diyanet "ANKARA", ilçe 9206; yeni yılın takvimi eklenerek tekrar çalıştırılabilir).
+
 ## HTTP API
 
 | İstek | Açıklama |
@@ -85,7 +102,12 @@ Animasyonlar "Tam Parlaklık" seviyesini kullanır. Basamak 1 = en alt; ters ise
 | `GET /api/set?anim=<id\|anahtar>&dur=<sn>` | Animasyon başlat (`0` = durdur) |
 | `GET /api/set?reverse=0\|1` | Basamak sırasını ters çevir |
 | `GET /api/led?n=1..6&on=0\|1&level=0..100` | Tek basamak |
+| `GET /api/set?ezan=0\|1` | Ezan modu |
+| `GET /api/set?sabahOfs=0..90` | Sabah ezanı imsaktan kaç dk sonra |
+| `GET /api/set?ezanTest=1..5` | Deseni 20 sn önizle (`0` = bitir) |
+| `GET /api/set?ezanSkip=1` | Şu anki ezan desenini bitir |
 | `GET /api/anims` | Animasyon listesi |
+| `GET /api/ezan` | Bugünün vakitleri |
 | `GET /api/info` | Sistem bilgisi |
 
 ## SmartThings kurulumu
@@ -105,6 +127,7 @@ Cihaz bileşenleri:
 - **Merdiven Işığı** (ana): tüm basamaklar aç/kapat + seviye
 - **Animasyon**: listeden animasyon seçimi (rutinlerde de kullanılabilir), aç = son animasyon, kapat = durdur
 - **Tam Parlaklık**: geçici tam parlaklık + seviyesi
+- **Ezan Vakitleri**: ezan modu aç/kapat; durum satırında sıradaki vakit
 - **Basamak 1–6**: her basamak ayrı aç/kapat + seviye
 
 Ayarlar: animasyon süresi (0 = varsayılan), IP adresi (keşif çalışmazsa), durum sorgulama aralığı.
