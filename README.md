@@ -21,7 +21,9 @@ constexpr char AP_PASSWORD[] = "...";         // 8-63 karakter
 - `smartthings-edge/` — SmartThings Edge sürücüsü (hub üzerinde çalışır, bulut gerekmez).
 - `smartthings-kombi-termostat/` — sanal kombi termostatı (program, eko, histerezis, kombi koruması,
   sensör güvenliği, donma koruması, günlük yanma özeti). Sıcaklık ve kombi bağlantısı Rules API kurallarıyla yapılır.
-- `smartthings-ufo/` — UFO ısıtıcı anahtarı: otomatik kapanma ve döngü modu; Tuya kısayollarına kuralla bağlanır.
+- `smartthings-ufo/` — UFO ısıtıcı anahtarı: açıldıktan sonra ayarlanan sürede (varsayılan 30 dk) kendiliğinden kapanır.
+  Bulut kuralı anahtarı Tuya rölesine (outlet1) aktarır; komut öncesi durum yenilenir ve 15 sn sonra tekrarlanır.
+  Ayrı bir kural 2 dk'da bir, anahtar kapalıyken röle açık görünüyorsa röleyi kapatır. Rölede Tuya "inching" 35 dk yedek kapatmadır.
 
 Termostat ve UFO testleri (Lua 5.3): ilgili klasörde `lua tests/test_logic.lua`.
 

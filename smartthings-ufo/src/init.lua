@@ -1,8 +1,8 @@
--- SmartThings Edge sürücüsü: UFO ısıtıcı (sanal anahtar + zamanlama)
+-- SmartThings Edge sürücüsü: UFO ısıtıcı (sanal anahtar + otomatik kapanma)
 --
--- Bu sürücü ısıtıcıyı doğrudan sürmez. Kurallar "UFO Isıtıcı" anahtarını izler:
---   açık  -> "Ufo aç" kısayolu,  kapalı -> "Ufo kapat" kısayolu.
--- Zamanlama (otomatik kapanma, döngü modu) burada, hub üzerinde çalışır.
+-- Bu sürücü ısıtıcıyı doğrudan sürmez. Bir kural "UFO Isıtıcı" anahtarını izler ve
+-- Tuya'daki rölenin (outlet1) anahtarını aynı duruma getirir.
+-- Otomatik kapanma zamanlaması burada, hub üzerinde çalışır.
 local capabilities = require "st.capabilities"
 local Driver = require "st.driver"
 local log = require "log"
@@ -12,10 +12,10 @@ local STATUS_ID = "aboutwinter53853.durum"
 local st_ok, status_cap = pcall(function() return capabilities[STATUS_ID] end)
 if not st_ok then status_cap = nil end
 
-local PROFILE = "ufo-isitici.v2"
+local PROFILE = "ufo-isitici.v3"
 local DNI = "ufo-isitici-1"
 local STATUS_TICK_SEC = 30
-local KEYS = { "on", "onSince", "sessionStart", "waitUntil", "cycle", "note" }
+local KEYS = { "on", "onSince", "note" }
 
 local function load(device)
   local st = {}
@@ -38,7 +38,6 @@ end
 
 local function publish(device, st)
   emit_switch(device, "main", st.on == true)
-  emit_switch(device, "cycle", st.cycle == true)
   if status_cap then
     local text = logic.status(st, device.preferences, os.time())
     if device:supports_capability_by_id(STATUS_ID, "main")
@@ -86,19 +85,17 @@ local function update(fn)
   end
 end
 
-local function on_cmd(st, command)
-  if command.component == "cycle" then logic.set_cycle(st, true)
-  else logic.turn_on(st, os.time()) end
+local function on_cmd(st)
+  logic.turn_on(st, os.time())
 end
 
-local function off_cmd(st, command)
-  if command.component == "cycle" then logic.set_cycle(st, false)
-  else logic.turn_off(st) end
+local function off_cmd(st)
+  logic.turn_off(st)
 end
 
 local function device_init(_, device)
-  -- v1 profili (yanlış başlıklı durum yeteneği) -> v2
-  if not device:supports_capability_by_id(STATUS_ID, "main") then
+  -- eski profiller (v1: yanlış başlıklı durum, v2: döngü modu) -> v3
+  if device.profile.components.cycle or not device:supports_capability_by_id(STATUS_ID, "main") then
     log.info("Profil " .. PROFILE .. " olarak güncelleniyor")
     device:try_update_metadata({ profile = PROFILE })
   end
@@ -106,6 +103,10 @@ local function device_init(_, device)
   if old then device.thread:cancel_timer(old) end
   device:set_field("status_timer",
     device.thread:call_on_schedule(STATUS_TICK_SEC, function() run(device) end, "ufo-status"))
+  -- döngü modundan kalan kayıtları temizle
+  for _, k in ipairs({ "sessionStart", "waitUntil", "cycle" }) do
+    if device:get_field(k) ~= nil then device:set_field(k, nil, { persist = true }) end
+  end
   device:online()
   run(device)   -- hub yeniden başladıysa geçmiş süreleri hemen uygula
 end

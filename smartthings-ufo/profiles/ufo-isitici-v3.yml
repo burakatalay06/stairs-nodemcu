@@ -1,0 +1,18 @@
+name: ufo-isitici.v3
+components:
+  - id: main
+    label: UFO Isıtıcı
+    capabilities:
+      - id: switch
+        version: 1
+      - id: aboutwinter53853.durum
+        version: 1
+    categories:
+      - name: Switch
+preferences:
+  - name: maxOnMin
+    title: Otomatik kapanma (dk)
+    description: UFO bu süre açık kalınca kendiliğinden kapanır
+    required: false
+    preferenceType: integer
+    definition: {minimum: 1, maximum: 240, default: 30}
