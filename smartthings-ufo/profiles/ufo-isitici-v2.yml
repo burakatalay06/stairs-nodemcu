@@ -1,0 +1,37 @@
+name: ufo-isitici.v2
+components:
+  - id: main
+    label: UFO Isıtıcı
+    capabilities:
+      - id: switch
+        version: 1
+      - id: aboutwinter53853.durum
+        version: 1
+    categories:
+      - name: Switch
+  - id: cycle
+    label: Döngü Modu
+    capabilities:
+      - id: switch
+        version: 1
+    categories:
+      - name: Switch
+preferences:
+  - name: maxOnMin
+    title: Otomatik kapanma (dk)
+    description: UFO bu süre açık kalınca kendiliğinden kapanır
+    required: false
+    preferenceType: integer
+    definition: {minimum: 1, maximum: 240, default: 30}
+  - name: cycleWaitSec
+    title: Döngü bekleme (sn)
+    description: Döngü modunda kapandıktan sonra yeniden açılmadan önce beklenen süre
+    required: false
+    preferenceType: integer
+    definition: {minimum: 1, maximum: 600, default: 5}
+  - name: cycleLimitHours
+    title: Döngü toplam sınırı (saat)
+    description: Döngü modunda bu süre dolunca UFO kapalı kalır. 0 = sınırsız
+    required: false
+    preferenceType: integer
+    definition: {minimum: 0, maximum: 24, default: 4}

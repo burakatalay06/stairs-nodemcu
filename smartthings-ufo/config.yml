@@ -1,0 +1,6 @@
+name: 'UFO Isitici'
+packageKey: 'ufo-isitici'
+description: 'UFO isitici: otomatik kapanma ve dongu modu (Tuya kisayollariyla)'
+permissions:
+  lan: {}
+  discovery: {}

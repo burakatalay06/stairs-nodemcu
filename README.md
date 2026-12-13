@@ -19,6 +19,11 @@ constexpr char AP_PASSWORD[] = "...";         // 8-63 karakter
 // #define OTA_PASSWORD "..."                 // isteğe bağlı
 ```
 - `smartthings-edge/` — SmartThings Edge sürücüsü (hub üzerinde çalışır, bulut gerekmez).
+- `smartthings-kombi-termostat/` — sanal kombi termostatı (program, eko, histerezis, kombi koruması,
+  sensör güvenliği, donma koruması, günlük yanma özeti). Sıcaklık ve kombi bağlantısı Rules API kurallarıyla yapılır.
+- `smartthings-ufo/` — UFO ısıtıcı anahtarı: otomatik kapanma ve döngü modu; Tuya kısayollarına kuralla bağlanır.
+
+Termostat ve UFO testleri (Lua 5.3): ilgili klasörde `lua tests/test_logic.lua`.
 
 ## OTA güvenliği
 

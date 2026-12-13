@@ -1,0 +1,93 @@
+name: kombi-termostat.v1
+components:
+  - id: main
+    label: Kombi Termostatı
+    capabilities:
+      - id: temperatureMeasurement
+        version: 1
+      - id: thermostatHeatingSetpoint
+        version: 1
+      - id: thermostatMode
+        version: 1
+      - id: thermostatOperatingState
+        version: 1
+      - id: aboutwinter53853.kombiTermostat
+        version: 1
+    categories:
+      - name: Thermostat
+preferences:
+  - name: schedMorningTime
+    title: Sabah başlangıç (SS:DD)
+    required: false
+    preferenceType: string
+    definition: {stringType: text, default: "06:30"}
+  - name: schedMorningTemp
+    title: Sabah sıcaklığı (°C)
+    required: false
+    preferenceType: number
+    definition: {minimum: 5, maximum: 30, default: 21}
+  - name: schedDayTime
+    title: Gündüz başlangıç (SS:DD)
+    required: false
+    preferenceType: string
+    definition: {stringType: text, default: "09:00"}
+  - name: schedDayTemp
+    title: Gündüz sıcaklığı (°C)
+    required: false
+    preferenceType: number
+    definition: {minimum: 5, maximum: 30, default: 19}
+  - name: schedEveningTime
+    title: Akşam başlangıç (SS:DD)
+    required: false
+    preferenceType: string
+    definition: {stringType: text, default: "17:30"}
+  - name: schedEveningTemp
+    title: Akşam sıcaklığı (°C)
+    required: false
+    preferenceType: number
+    definition: {minimum: 5, maximum: 30, default: 21.5}
+  - name: schedNightTime
+    title: Gece başlangıç (SS:DD)
+    required: false
+    preferenceType: string
+    definition: {stringType: text, default: "23:00"}
+  - name: schedNightTemp
+    title: Gece sıcaklığı (°C)
+    required: false
+    preferenceType: number
+    definition: {minimum: 5, maximum: 30, default: 18}
+  - name: weekendSkipDay
+    title: Hafta sonu gündüz dilimi yok
+    description: Cumartesi ve pazar gündüz dilimi atlanır, sabah sıcaklığı akşama kadar sürer
+    required: false
+    preferenceType: boolean
+    definition: {default: true}
+  - name: hysteresis
+    title: Histerezis (°C)
+    description: Kombi, hedefin bu kadar altına inince yanar; hedefe ulaşınca söner
+    required: false
+    preferenceType: number
+    definition: {minimum: 0.1, maximum: 2, default: 0.3}
+  - name: minCycle
+    title: Kombi en az açık/kapalı (dk)
+    description: Kombiyi sık aç-kapa yapmaktan korur
+    required: false
+    preferenceType: integer
+    definition: {minimum: 0, maximum: 30, default: 3}
+  - name: sensorTimeout
+    title: Sensör zaman aşımı (dk)
+    description: Isıtırken bu süre boyunca sıcaklık hiç değişmezse ısıtma durur
+    required: false
+    preferenceType: integer
+    definition: {minimum: 15, maximum: 240, default: 60}
+  - name: frostTemp
+    title: Donma koruması (°C, 0 = kapalı)
+    description: Kapalı modda bile oda bu sıcaklığın altına inerse kombi yanar
+    required: false
+    preferenceType: number
+    definition: {minimum: 0, maximum: 12, default: 5}
+  - name: tzOffset
+    title: Saat dilimi (UTC+)
+    required: false
+    preferenceType: integer
+    definition: {minimum: -12, maximum: 14, default: 3}

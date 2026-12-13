@@ -1,0 +1,6 @@
+name: 'Kombi Termostati'
+packageKey: 'kombi-termostat'
+description: 'Sanal kombi termostati: program, eko, histerezis, sensor guvenligi'
+permissions:
+  lan: {}
+  discovery: {}
